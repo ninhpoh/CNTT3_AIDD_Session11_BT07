@@ -3,7 +3,7 @@ import {existsSync, readFileSync, statSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {extname, join, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {generateWeeklyDates} from '../src/date.js';
+import {formatDateVN, generateWeeklyDates} from '../src/date.js';
 import {db} from './db.js';
 
 const distDir = resolve(fileURLToPath(new URL('../dist', import.meta.url)));
@@ -121,8 +121,15 @@ createServer(async (request, response) => {
     const clashStmt = db.prepare(
       "SELECT id FROM bookings WHERE room_id = ? AND date = ? AND status = 'booked' AND start_time < ? AND end_time > ?",
     );
+    const ownerClashStmt = db.prepare(
+      "SELECT id FROM bookings WHERE owner = ? AND room_id != ? AND date = ? AND status = 'booked' AND start_time < ? AND end_time > ?",
+    );
 
     if (!repeatWeekly) {
+      const ownerClash = ownerClashStmt.get(owner, roomId, date, endTime, startTime);
+      if (ownerClash) {
+        return send(response, 409, {error: 'Bạn đã có lịch đặt phòng khác trong khung giờ này'});
+      }
       const clash = clashStmt.get(roomId, date, endTime, startTime);
       if (clash) return send(response, 409, {error: 'Phòng đã có người đặt trong giờ này'});
       db.prepare("INSERT INTO bookings (room_id, owner, title, date, start_time, end_time, status) VALUES (?, ?, ?, ?, ?, ?, 'booked')").run(
@@ -136,6 +143,15 @@ createServer(async (request, response) => {
     }
 
     const candidateDates = generateWeeklyDates(date, weeks);
+    const ownerConflictDates = candidateDates.filter((candidateDate) =>
+      Boolean(ownerClashStmt.get(owner, roomId, candidateDate, endTime, startTime)),
+    );
+    if (ownerConflictDates.length > 0) {
+      const formattedDates = ownerConflictDates.map(formatDateVN).join(', ');
+      return send(response, 409, {
+        error: `Không thể đặt lặp hằng tuần vì bạn đã có lịch đặt phòng khác vào ngày ${formattedDates}`,
+      });
+    }
     const conflictDates = [];
     const availableDates = [];
     for (const candidateDate of candidateDates) {
